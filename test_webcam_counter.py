@@ -17,11 +17,13 @@ from webcam_counter import (
     DEFAULT_CONFIG,
     CentroidTracker,
     STATE_NEW, STATE_CONFIRMED,
-    segment_white, segment_green, segment_dark, auto_segment,
+    segment_white, segment_green, segment_dark, segment_color, auto_segment,
     clean_mask, detect_objects,
+    _threshold_text, _tune_text, _TUNE_PARAMS,
+    build_debug_panel,
 )
 
-# --─ TEST HARNESS ------------------------------------------------------------─
+# ── TEST HARNESS ──────────────────────────────────────────────────────────────
 _errors: list[str] = []
 
 def ok(label: str, detail: str = "") -> None:
@@ -42,7 +44,7 @@ def eq(label: str, got, expected) -> None:
         fail(label, f"got={got!r}, expected={expected!r}")
 
 
-# --─ SYNTHETIC FRAME BUILDERS ------------------------------------------------─
+# ── SYNTHETIC FRAME BUILDERS ──────────────────────────────────────────────────
 def white_frame_with_object(w=640, h=480, obj_size=60) -> np.ndarray:
     frame = np.full((h, w, 3), 255, dtype=np.uint8)
     cx, cy = w // 2, h // 2
@@ -52,21 +54,37 @@ def white_frame_with_object(w=640, h=480, obj_size=60) -> np.ndarray:
 
 
 def dark_frame_with_object(w=640, h=480, obj_size=60) -> np.ndarray:
-    """Dark background (near-black) with a bright white-zinc-like object in center."""
-    frame = np.zeros((h, w, 3), dtype=np.uint8)
-    frame[:] = (20, 20, 20)          # very dark gray background (BGR)
+    frame = np.full((h, w, 3), 20, dtype=np.uint8)
     cx, cy = w // 2, h // 2
     half = obj_size // 2
-    frame[cy - half:cy + half, cx - half:cx + half] = (220, 220, 220)  # bright object
+    frame[cy - half:cy + half, cx - half:cx + half] = 220
     return frame
 
 
 def green_frame_with_object(w=640, h=480, obj_size=60) -> np.ndarray:
     frame = np.zeros((h, w, 3), dtype=np.uint8)
-    frame[:] = (0, 200, 0)          # pure green (BGR)
+    frame[:] = (0, 200, 0)
     cx, cy = w // 2, h // 2
     half = obj_size // 2
-    frame[cy - half:cy + half, cx - half:cx + half] = (0, 0, 200)   # red object
+    frame[cy - half:cy + half, cx - half:cx + half] = (0, 0, 200)
+    return frame
+
+
+def color_frame_with_red_object(w=640, h=480, obj_size=60) -> np.ndarray:
+    """White background with a red object in the center (BGR red = 0,0,255)."""
+    frame = np.full((h, w, 3), 240, dtype=np.uint8)
+    cx, cy = w // 2, h // 2
+    half = obj_size // 2
+    frame[cy - half:cy + half, cx - half:cx + half] = (0, 0, 200)  # BGR red
+    return frame
+
+
+def color_frame_with_blue_object(w=640, h=480, obj_size=60) -> np.ndarray:
+    """White background with a blue object in the center (BGR blue = 200,0,0)."""
+    frame = np.full((h, w, 3), 240, dtype=np.uint8)
+    cx, cy = w // 2, h // 2
+    half = obj_size // 2
+    frame[cy - half:cy + half, cx - half:cx + half] = (200, 0, 0)  # BGR blue
     return frame
 
 
@@ -85,7 +103,7 @@ def make_det(cx, cy, area=3000) -> dict:
     }
 
 
-# --─ PHASE 2: SEGMENTATION ----------------------------------------------------
+# ── PHASE 2: SEGMENTATION ─────────────────────────────────────────────────────
 def test_white_segmentation():
     print("\n-- Phase 2: White background segmentation --")
     frame = white_frame_with_object()
@@ -115,7 +133,7 @@ def test_green_segmentation():
 
 
 def test_dark_segmentation():
-    print("\n-- Phase 2: Dark background segmentation (white zinc / zinc flake) --")
+    print("\n-- Phase 2: Dark background segmentation --")
     frame = dark_frame_with_object()
     cfg   = make_cfg()
     mask  = segment_dark(frame, cfg)
@@ -126,6 +144,58 @@ def test_dark_segmentation():
     check("dark corner is background",    int(mask[5, 5])   == 0, f"mask={mask[5,5]}")
     ratio = cv2.countNonZero(mask) / (h * w)
     check("fg ratio is sane (0%-5%)", 0 < ratio < 0.05, f"ratio={ratio:.3f}")
+
+
+def test_color_segmentation_red():
+    print("\n-- Phase 2: Color mode — red object detected --")
+    frame = color_frame_with_red_object()
+    # Red in HSV wraps around: h=0-10 covers low-hue reds
+    cfg = make_cfg(obj_h_low=0, obj_h_high=10, obj_s_low=100, obj_v_low=100)
+    mask = segment_color(frame, cfg)
+    h, w = frame.shape[:2]
+    cx, cy = w // 2, h // 2
+
+    check("red center is foreground",  int(mask[cy, cx]) > 0,  f"mask={mask[cy,cx]}")
+    check("white corner is background", int(mask[5, 5]) == 0,  f"mask={mask[5,5]}")
+    ratio = cv2.countNonZero(mask) / (h * w)
+    check("fg ratio is sane (0%-5%)", 0 < ratio < 0.05, f"ratio={ratio:.3f}")
+
+
+def test_color_segmentation_blue():
+    print("\n-- Phase 2: Color mode — blue object detected --")
+    frame = color_frame_with_blue_object()
+    # Blue HSV hue ~100-130
+    cfg = make_cfg(obj_h_low=100, obj_h_high=130, obj_s_low=80, obj_v_low=80)
+    mask = segment_color(frame, cfg)
+    h, w = frame.shape[:2]
+    cx, cy = w // 2, h // 2
+
+    check("blue center is foreground",   int(mask[cy, cx]) > 0,  f"mask={mask[cy,cx]}")
+    check("white corner is background",  int(mask[5, 5]) == 0,   f"mask={mask[5,5]}")
+
+
+def test_color_segmentation_wrong_range():
+    print("\n-- Phase 2: Color mode — wrong range detects nothing --")
+    frame = color_frame_with_red_object()
+    # Blue range — should NOT pick up the red object
+    cfg = make_cfg(obj_h_low=100, obj_h_high=130, obj_s_low=80, obj_v_low=80)
+    mask = segment_color(frame, cfg)
+    h, w = frame.shape[:2]
+    cx, cy = w // 2, h // 2
+    check("red object NOT in blue range", int(mask[cy, cx]) == 0, f"mask={mask[cy,cx]}")
+
+
+def test_color_hue_wraparound():
+    print("\n-- Phase 2: Color mode — hue wrap-around (red ~170-10) --")
+    # Construct a frame with pure red (BGR 0,0,255) = HSV hue ~0
+    frame = np.full((200, 200, 3), 200, dtype=np.uint8)   # light gray bg
+    frame[80:120, 80:120] = (0, 0, 255)                   # BGR red
+    # Wrap-around: h_low=170 > h_high=10 triggers the wrap logic
+    cfg = make_cfg(obj_h_low=170, obj_h_high=10, obj_s_low=150, obj_v_low=150)
+    mask = segment_color(frame, cfg)
+    check("red pixel in wrap-around range", int(mask[100, 100]) > 0,
+          f"mask={mask[100,100]}")
+    check("gray corner not in range", int(mask[5, 5]) == 0, f"mask={mask[5,5]}")
 
 
 def test_auto_picks_white():
@@ -143,13 +213,13 @@ def test_auto_picks_green():
 
 
 def test_auto_picks_dark():
-    print("\n-- Phase 2: Auto mode selects dark (for zinc parts) --")
+    print("\n-- Phase 2: Auto mode selects dark --")
     frame = dark_frame_with_object()
     _, mode = auto_segment(frame, make_cfg())
     eq("auto selects dark bg", mode, "dark")
 
 
-# --─ PHASE 2: DETECTION ------------------------------------------------------─
+# ── PHASE 2: DETECTION ────────────────────────────────────────────────────────
 def test_detect_single_object():
     print("\n-- Phase 2: Detect single object --")
     frame = white_frame_with_object()
@@ -167,17 +237,68 @@ def test_detect_single_object():
               f"det=({dcx},{dcy}) expected~({cx},{cy})")
 
 
+def test_detect_color_object():
+    print("\n-- Phase 2: Detect red object via color mode --")
+    frame = color_frame_with_red_object(obj_size=80)
+    cfg   = make_cfg(min_area=100,
+                     obj_h_low=0, obj_h_high=10,
+                     obj_s_low=100, obj_v_low=100)
+    mask  = segment_color(frame, cfg)
+    clean = clean_mask(mask, cfg)
+    dets  = detect_objects(clean, cfg)
+    check("at least 1 red object detected", len(dets) >= 1, f"count={len(dets)}")
+
+
 def test_area_filter_excludes_object():
     print("\n-- Phase 2: Area filter blocks small objects --")
     frame = white_frame_with_object()
-    cfg   = make_cfg(min_area=50_000)   # much larger than our test object
+    cfg   = make_cfg(min_area=50_000)
     mask  = segment_white(frame, cfg)
     clean = clean_mask(mask, cfg)
     dets  = detect_objects(clean, cfg)
     eq("area filter yields 0 detections", len(dets), 0)
 
 
-# --─ PHASE 3: TRACK LIFECYCLE ------------------------------------------------─
+# ── PHASE 2: HUD HELPERS ──────────────────────────────────────────────────────
+def test_threshold_text():
+    print("\n-- Phase 2: threshold_text output --")
+    cfg = make_cfg()
+    check("white text not empty", len(_threshold_text(cfg, "white")) > 0)
+    check("dark text not empty",  len(_threshold_text(cfg, "dark"))  > 0)
+    check("green text not empty", len(_threshold_text(cfg, "green")) > 0)
+    check("color text not empty", len(_threshold_text(cfg, "color")) > 0)
+    check("auto text is empty",   _threshold_text(cfg, "auto") == "")
+
+
+def test_tune_text():
+    print("\n-- Phase 2: tune_text output --")
+    cfg = make_cfg()
+    # white has 1 param so idx 0 should always work
+    txt = _tune_text(cfg, "white", 0)
+    check("white tune text not empty", len(txt) > 0)
+    # color has multiple params, idx wraps
+    txt2 = _tune_text(cfg, "color", 99)
+    check("color tune text wraps idx", len(txt2) > 0)
+    # auto has no params
+    txt3 = _tune_text(cfg, "auto", 0)
+    check("auto tune text is empty", txt3 == "")
+
+
+def test_debug_panel_shape():
+    print("\n-- Phase 2: build_debug_panel returns correct shape --")
+    frame = white_frame_with_object(w=640, h=480)
+    cfg   = make_cfg(min_area=100)
+    mask  = segment_white(frame, cfg)
+    clean = clean_mask(mask, cfg)
+    panel = build_debug_panel(frame, mask, clean, [])
+    # 4-panel = 2× width, 2× height of input frame
+    eh, ew = frame.shape[0] * 2, frame.shape[1] * 2
+    eq("panel height", panel.shape[0], eh)
+    eq("panel width",  panel.shape[1], ew)
+    eq("panel is BGR", panel.shape[2], 3)
+
+
+# ── PHASE 3: TRACK LIFECYCLE ──────────────────────────────────────────────────
 def test_track_new_to_confirmed():
     print("\n-- Phase 3: Track lifecycle new -> confirmed --")
     FRAME_H = 480
@@ -185,20 +306,16 @@ def test_track_new_to_confirmed():
     tracker = CentroidTracker(cfg)
     det = [make_det(320, 50)]
 
-    # Frame 1 — created, age=0
     tracks = tracker.update(det, FRAME_H)
     eq("1 track after frame 1", len(tracks), 1)
     eq("state=new after frame 1", tracks[0].state, STATE_NEW)
 
-    # Frame 2 — age=1
     tracks = tracker.update(det, FRAME_H)
     eq("state=new after frame 2", tracks[0].state, STATE_NEW)
 
-    # Frame 3 — age=2, still new (need age >= confirm_frames=3)
     tracks = tracker.update(det, FRAME_H)
     eq("state=new after frame 3", tracks[0].state, STATE_NEW)
 
-    # Frame 4 — age=3 -> confirmed
     tracks = tracker.update(det, FRAME_H)
     eq("state=confirmed after frame 4", tracks[0].state, STATE_CONFIRMED)
 
@@ -210,16 +327,15 @@ def test_live_count_increments_on_confirm():
     tracker = CentroidTracker(cfg)
     det = [make_det(320, 240)]
 
-    tracker.update(det, FRAME_H)   # age=0, new
+    tracker.update(det, FRAME_H)
     eq("live_count=0 while new", tracker.live_count, 0)
 
-    tracker.update(det, FRAME_H)   # age=1, new
+    tracker.update(det, FRAME_H)
     eq("live_count=0 still new", tracker.live_count, 0)
 
-    tracker.update(det, FRAME_H)   # age=2 -> confirmed
+    tracker.update(det, FRAME_H)
     eq("live_count=1 after confirmed", tracker.live_count, 1)
 
-    # stays 1 while still visible
     tracker.update(det, FRAME_H)
     eq("live_count=1 stays confirmed", tracker.live_count, 1)
 
@@ -231,12 +347,10 @@ def test_live_count_decrements_on_loss():
     tracker = CentroidTracker(cfg)
     det = [make_det(320, 240)]
 
-    # Confirm object
     for _ in range(3):
         tracker.update(det, FRAME_H)
     eq("live_count=1 confirmed visible", tracker.live_count, 1)
 
-    # Object disappears — lost_frames=3, so need 3 missed frames to remove
     for _ in range(3):
         tracker.update([], FRAME_H)
     eq("live_count=0 after object lost", tracker.live_count, 0)
@@ -254,13 +368,11 @@ def test_track_lost_then_reappears():
 
     first_id = list(tracker.tracks.keys())[0]
 
-    # Miss enough frames to lose the track
     for _ in range(4):
         tracker.update([], FRAME_H)
 
     eq("track removed after lost_frames", len(tracker.tracks), 0)
 
-    # Reappear -> fresh track
     tracker.update(det, FRAME_H)
     eq("1 track after reappear", len(tracker.tracks), 1)
     new_id = list(tracker.tracks.keys())[0]
@@ -271,24 +383,22 @@ def test_track_lost_then_reappears():
 def test_two_objects_live_count():
     print("\n-- Phase 3: Two objects both appear in live_count --")
     FRAME_H = 480
-    # lost_frames=3 so we can quickly remove one track
     cfg = make_cfg(confirm_frames=2, lost_frames=3, max_dist=200)
     tracker = CentroidTracker(cfg)
 
     two = [make_det(160, 240), make_det(480, 240)]
 
-    tracker.update(two, FRAME_H)   # age=0
+    tracker.update(two, FRAME_H)
     eq("live_count=0 both still new", tracker.live_count, 0)
 
-    tracker.update(two, FRAME_H)   # age=1
+    tracker.update(two, FRAME_H)
     eq("live_count=0 still new", tracker.live_count, 0)
 
-    tracker.update(two, FRAME_H)   # age=2 -> both confirmed
+    tracker.update(two, FRAME_H)
     eq("live_count=2 both confirmed", tracker.live_count, 2)
 
-    # One object vanishes — needs lost_frames=3 missed frames to be removed
     one = [make_det(160, 240)]
-    for _ in range(3):             # 3 misses -> second track removed
+    for _ in range(3):
         tracker.update(one, FRAME_H)
     eq("live_count=1 after second object lost", tracker.live_count, 1)
 
@@ -301,20 +411,20 @@ def test_count_reflects_actual_visible():
 
     obj = [make_det(320, 240)]
 
-    for _ in range(3):             # confirm
+    for _ in range(3):
         tracker.update(obj, FRAME_H)
     eq("count=1 visible", tracker.live_count, 1)
 
-    for _ in range(5):             # object lost after 5 missed frames
+    for _ in range(5):
         tracker.update([], FRAME_H)
     eq("count=0 object gone", tracker.live_count, 0)
 
-    for _ in range(3):             # object reappears and confirms again
+    for _ in range(3):
         tracker.update(obj, FRAME_H)
     eq("count=1 object back", tracker.live_count, 1)
 
 
-# --─ PHASE 5: PERFORMANCE ----------------------------------------------------─
+# ── PHASE 5: PERFORMANCE ──────────────────────────────────────────────────────
 def test_pipeline_fps():
     print("\n-- Phase 5: Simulated pipeline >= 20 FPS (100 frames) --")
     cfg   = make_cfg(min_area=100)
@@ -331,10 +441,30 @@ def test_pipeline_fps():
     elapsed = time.perf_counter() - start
 
     fps = 100 / elapsed
-    check(f"simulated FPS >= 20", fps >= 20, f"fps={fps:.1f}")
+    check("simulated FPS >= 20", fps >= 20, f"fps={fps:.1f}")
 
 
-# --─ REGRESSION: pixel_count.py UNCHANGED ------------------------------------─
+def test_color_pipeline_fps():
+    print("\n-- Phase 5: Color mode pipeline >= 20 FPS (100 frames) --")
+    cfg   = make_cfg(min_area=100, obj_h_low=0, obj_h_high=10,
+                     obj_s_low=100, obj_v_low=100)
+    frame = color_frame_with_red_object()
+    FRAME_H = 480
+    tracker = CentroidTracker(cfg)
+
+    start = time.perf_counter()
+    for _ in range(100):
+        mask  = segment_color(frame, cfg)
+        clean = clean_mask(mask, cfg)
+        dets  = detect_objects(clean, cfg)
+        tracker.update(dets, FRAME_H)
+    elapsed = time.perf_counter() - start
+
+    fps = 100 / elapsed
+    check("color mode simulated FPS >= 20", fps >= 20, f"fps={fps:.1f}")
+
+
+# ── REGRESSION: pixel_count.py UNCHANGED ──────────────────────────────────────
 def test_pixel_count_regression():
     print("\n-- Regression: pixel_count.py image pipeline unaffected --")
     try:
@@ -351,35 +481,49 @@ def test_pixel_count_regression():
         fail("pixel_count import/run", str(exc))
 
 
-# --─ MAIN --------------------------------------------------------------------─
+# ── MAIN ──────────────────────────────────────────────────────────────────────
+_ALL_TESTS = [
+    test_white_segmentation,
+    test_green_segmentation,
+    test_dark_segmentation,
+    test_color_segmentation_red,
+    test_color_segmentation_blue,
+    test_color_segmentation_wrong_range,
+    test_color_hue_wraparound,
+    test_auto_picks_white,
+    test_auto_picks_green,
+    test_auto_picks_dark,
+    test_detect_single_object,
+    test_detect_color_object,
+    test_area_filter_excludes_object,
+    test_threshold_text,
+    test_tune_text,
+    test_debug_panel_shape,
+    test_track_new_to_confirmed,
+    test_live_count_increments_on_confirm,
+    test_live_count_decrements_on_loss,
+    test_track_lost_then_reappears,
+    test_two_objects_live_count,
+    test_count_reflects_actual_visible,
+    test_pipeline_fps,
+    test_color_pipeline_fps,
+    test_pixel_count_regression,
+]
+
 if __name__ == "__main__":
-    print("=" * 58)
+    print("=" * 60)
     print("  Webcam Counter — Acceptance Test Suite")
-    print("=" * 58)
+    print("=" * 60)
 
-    test_white_segmentation()
-    test_green_segmentation()
-    test_dark_segmentation()
-    test_auto_picks_white()
-    test_auto_picks_green()
-    test_auto_picks_dark()
-    test_detect_single_object()
-    test_area_filter_excludes_object()
-    test_track_new_to_confirmed()
-    test_live_count_increments_on_confirm()
-    test_live_count_decrements_on_loss()
-    test_track_lost_then_reappears()
-    test_two_objects_live_count()
-    test_count_reflects_actual_visible()
-    test_pipeline_fps()
-    test_pixel_count_regression()
+    for t in _ALL_TESTS:
+        t()
 
-    print("\n" + "=" * 58)
+    print("\n" + "=" * 60)
     if _errors:
         print(f"  RESULT: {len(_errors)} FAILED")
         for e in _errors:
             print(e)
         sys.exit(1)
     else:
-        print(f"  RESULT: ALL {16} TESTS PASSED")
-    print("=" * 58)
+        print(f"  RESULT: ALL {len(_ALL_TESTS)} TESTS PASSED")
+    print("=" * 60)

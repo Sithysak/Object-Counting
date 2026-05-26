@@ -26,14 +26,23 @@ class FPSCounter:
         return (len(self._times) - 1) / elapsed if elapsed > 0 else 0.0
 
 
-def draw_hud(frame: np.ndarray, fps: float, tracking: int, count: int, mode: str) -> None:
-    """Draw top HUD banner: FPS | Tracking | COUNT | Mode. Mutates frame in-place.
+def draw_hud(
+    frame: np.ndarray,
+    fps: float,
+    tracking: int,
+    count: int,
+    mode: str,
+    threshold_text: str = "",
+    tune_text: str = "",
+) -> None:
+    """Draw top HUD banner. Mutates frame in-place.
 
-    tracking — total active tracks (including unconfirmed)
-    count    — confirmed visible objects (live presence count)
+    threshold_text — current mode's active threshold values (shown in amber)
+    tune_text      — which parameter is being tuned with +/- keys
     """
     h, w = frame.shape[:2]
-    cv2.rectangle(frame, (0, 0), (w, 55), (20, 20, 20), -1)
+    hud_h = 55 + (18 if threshold_text else 0) + (18 if tune_text else 0)
+    cv2.rectangle(frame, (0, 0), (w, hud_h), (20, 20, 20), -1)
 
     cv2.putText(frame, f"FPS: {fps:.1f}", (10, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55, (100, 255, 100), 1)
@@ -43,8 +52,16 @@ def draw_hud(frame: np.ndarray, fps: float, tracking: int, count: int, mode: str
     cv2.putText(frame, f"COUNT: {count}", (w // 2 - 60, 38),
                 cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 180), 2)
 
-    cv2.putText(frame, f"Mode: {mode.upper()}", (w - 150, 20),
+    cv2.putText(frame, f"Mode: {mode.upper()}", (w - 160, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 80), 1)
+    cv2.putText(frame, "D=dbg  W/G/K/C/A=mode  Tab/+/-=tune  Q=quit", (w - 310, 44),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.36, (120, 120, 120), 1)
 
-    cv2.putText(frame, "D=debug  W/G/K/A=mode  Q=quit", (w - 245, 44),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.38, (120, 120, 120), 1)
+    row = 66
+    if threshold_text:
+        cv2.putText(frame, f"Thresholds: {threshold_text}", (10, row),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (180, 160, 60), 1)
+        row += 18
+    if tune_text:
+        cv2.putText(frame, f"Tuning: {tune_text}  [Tab=next  +/-=adjust]", (10, row),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (100, 200, 255), 1)

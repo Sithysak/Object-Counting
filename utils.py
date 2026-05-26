@@ -54,7 +54,7 @@ def draw_hud(
 
     cv2.putText(frame, f"Mode: {mode.upper()}", (w - 160, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 80), 1)
-    cv2.putText(frame, "D=dbg  W/G/K/C/A=mode  Tab/+/-=tune  Q=quit", (w - 310, 44),
+    cv2.putText(frame, "B=B/W  D=dbg  W/G/K/C/A=mode  Tab/+/-=tune  Q=quit", (w - 340, 44),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.36, (120, 120, 120), 1)
 
     row = 66

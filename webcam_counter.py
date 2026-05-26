@@ -108,6 +108,7 @@ DEFAULT_CONFIG: dict = {
     "cam": 0,
     "resolution": (640, 480),
     "show_debug": False,
+    "show_bw": False,    # B key — grayscale live view (easier to spot objects)
 }
 
 # ─── THRESHOLD TUNING ─────────────────────────────────────────────────────────
@@ -526,7 +527,13 @@ def run(cfg: dict) -> None:
             params  = _TUNE_PARAMS.get(active_mode, [])
             tu_text = _tune_text(cfg, active_mode, tune_idx) if params else ""
 
-            display = frame.copy()
+            if cfg["show_bw"]:
+                gray    = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                _, binary = cv2.threshold(gray, 0, 255,
+                                          cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                display = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+            else:
+                display = frame.copy()
             draw_tracks(display, tracks)
             draw_hud(display, fps_ctr.fps, len(tracks), tracker.live_count,
                      active_mode, t_text, tu_text)
@@ -545,6 +552,11 @@ def run(cfg: dict) -> None:
                 cfg["show_debug"] = not cfg["show_debug"]
                 if not cfg["show_debug"]:
                     cv2.destroyWindow("Debug view")
+
+            elif key == ord('b'):
+                cfg["show_bw"] = not cfg["show_bw"]
+                state = "ON" if cfg["show_bw"] else "OFF"
+                print(f"[INFO] B&W view {state}.")
 
             elif key == ord('w'):
                 cfg["mode"] = "white";  tune_idx = 0

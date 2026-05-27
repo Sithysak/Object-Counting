@@ -42,6 +42,7 @@ import numpy as np
 import argparse
 import os
 import sys
+import time
 from dataclasses import dataclass
 from utils import FPSCounter, draw_hud
 
@@ -94,6 +95,7 @@ DEFAULT_CONFIG: dict = {
     # Morphology
     "morph_open_kernel":  5,
     "morph_close_kernel": 7,
+    "morph_iterations":   1,   # keep at 1 for small objects; 2 removes more noise but kills tiny blobs
 
     # Object area filter
     "min_area":    500,
@@ -333,8 +335,8 @@ def get_mask(frame: np.ndarray, cfg: dict) -> tuple[np.ndarray, str]:
 def clean_mask(mask: np.ndarray, cfg: dict) -> np.ndarray:
     ok = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (cfg["morph_open_kernel"],) * 2)
     ck = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (cfg["morph_close_kernel"],) * 2)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,  ok, iterations=2)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, ck, iterations=2)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,  ok, iterations=cfg.get("morph_iterations", 1))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, ck, iterations=cfg.get("morph_iterations", 1))
     return mask
 
 
@@ -433,9 +435,11 @@ def _tune_text(cfg: dict, mode: str, tune_idx: int) -> str:
 
 
 # ─── CAMERA OPEN ─────────────────────────────────────────────────────────────
+# DSHOW first: MSMF's failed open can leave the device handle locked,
+# which then blocks DSHOW on the next attempt.
 _CAP_BACKENDS: list[tuple[int, str]] = [
-    (cv2.CAP_MSMF,  "MSMF"),
     (cv2.CAP_DSHOW, "DSHOW"),
+    (cv2.CAP_MSMF,  "MSMF"),
     (cv2.CAP_ANY,   "ANY"),
 ]
 
@@ -444,6 +448,7 @@ def _try_open(idx: int, w: int, h: int, backend: int) -> cv2.VideoCapture | None
     cap = cv2.VideoCapture(idx, backend)
     if not cap.isOpened():
         cap.release()
+        time.sleep(0.1)   # let the OS release the handle before next attempt
         return None
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,  w)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
@@ -451,6 +456,7 @@ def _try_open(idx: int, w: int, h: int, backend: int) -> cv2.VideoCapture | None
     if ret:
         return cap
     cap.release()
+    time.sleep(0.1)
     return None
 
 
@@ -643,10 +649,12 @@ def _build_parser() -> argparse.ArgumentParser:
     col.add_argument("--obj-v-high", type=int, default=255)
 
     morph = p.add_argument_group("morphology")
-    morph.add_argument("--morph-open",  type=int, default=5)
-    morph.add_argument("--morph-close", type=int, default=7)
-    morph.add_argument("--min-area",    type=int, default=500)
-    morph.add_argument("--max-area",    type=int, default=200_000)
+    morph.add_argument("--morph-open",       type=int, default=5)
+    morph.add_argument("--morph-close",      type=int, default=7)
+    morph.add_argument("--morph-iterations", type=int, default=1,
+                       help="Morphology open/close iteration count (1=small objects, 2=more noise removal)")
+    morph.add_argument("--min-area",         type=int, default=500)
+    morph.add_argument("--max-area",         type=int, default=200_000)
 
     track = p.add_argument_group("tracking")
     track.add_argument("--max-dist",       type=int, default=80)
@@ -683,6 +691,7 @@ if __name__ == "__main__":
         "obj_v_high":         args.obj_v_high,
         "morph_open_kernel":  args.morph_open,
         "morph_close_kernel": args.morph_close,
+        "morph_iterations":   args.morph_iterations,
         "min_area":           args.min_area,
         "max_area":           args.max_area,
         "max_dist":           args.max_dist,
